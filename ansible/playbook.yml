@@ -1,0 +1,88 @@
+---
+- name: Configure Minecraft Server
+  hosts: minecraft
+  become: true
+
+  vars:
+    bucket_name: allam-minecraft-backups
+    ecr_repo: 211125424821.dkr.ecr.us-east-1.amazonaws.com/minecraft-server
+    minecraft_image: "{{ ecr_repo }}:latest"
+
+  tasks:
+
+    - name: Update apt cache
+      apt:
+        update_cache: yes
+
+    - name: Install required packages
+      apt:
+        name:
+          - docker.io
+          - unzip
+          - curl
+        state: present
+
+    - name: Download AWS CLI installer
+      get_url:
+        url: https://awscli.amazonaws.com/awscli-exe-linux-x86_64.zip
+        dest: /tmp/awscliv2.zip
+
+    - name: Unzip AWS CLI
+      unarchive:
+        src: /tmp/awscliv2.zip
+        dest: /tmp
+        remote_src: yes
+
+    - name: Install AWS CLI
+      shell: /tmp/aws/install --update
+
+    - name: Start Docker service
+      service:
+        name: docker
+        state: started
+        enabled: yes
+
+    - name: Create minecraft data directory
+      file:
+        path: /data
+        state: directory
+        mode: '0755'
+
+    - name: Restore world data from S3
+      shell: |
+        aws s3 sync s3://{{ bucket_name }} /data
+      ignore_errors: yes
+
+    - name: Login to ECR
+      shell: |
+        aws ecr get-login-password --region us-east-1 | \
+        docker login --username AWS --password-stdin {{ ecr_repo.split('/')[0] }}
+
+    - name: Pull Minecraft image
+      docker_image:
+        name: "{{ minecraft_image }}"
+        source: pull
+
+    - name: Stop existing Minecraft container
+      docker_container:
+        name: minecraft
+        state: absent
+      ignore_errors: yes
+
+    - name: Run Minecraft container
+      docker_container:
+        name: minecraft
+        image: "{{ minecraft_image }}"
+        state: started
+        restart_policy: always
+        ports:
+          - "25565:25565"
+
+        env:
+          EULA: "TRUE"
+          MEMORY: "1G"
+          TYPE: "PAPER"
+          MOTD: "ALLAM MINECRAFT SERVER"
+
+        volumes:
+          - "/data:/data"
